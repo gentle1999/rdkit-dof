@@ -31,7 +31,16 @@ from rdkit.Chem.Draw.rdMolDraw2D import (  # pyright: ignore[reportMissingImport
 )
 from rdkit.Chem.rdDepictor import Compute2DCoords
 
-from .config import DofDrawSettings, dofconfig
+from ._paths import (
+    BondStyle,
+    BondStyles,
+    StyledSVG,
+    draw_cairo_shapes,
+    hydrogen_targets,
+)
+from ._raster import DepthCairo
+from ._visibility import hidden_hydrogens
+from .config import DofDrawSettings, HydrogenMode, RenderMode, dofconfig
 
 RGBColor = Tuple[float, float, float]
 RGBAColor = Tuple[float, float, float, float]
@@ -85,15 +94,16 @@ def _get_atom_dof_color_cached(
     proximity: float,
     min_alpha: float,
     fog_color: RGBColor,
+    fog_strength: float = 0.8,
 ) -> RGBAColor:
     """Calculate the RGBA color of an atom with depth-of-field effect."""
     base_rgb = np.array(base_color)
     fog_rgb = np.array(fog_color)
     dark_color_rgba = np.array([*base_rgb, 1.0])
-    light_rgb = base_rgb * 0.2 + fog_rgb * 0.8
+    light_rgb = base_rgb * (1.0 - fog_strength) + fog_rgb * fog_strength
     light_color_rgba = np.array([*light_rgb, min_alpha])
     final_color = light_color_rgba + proximity * (dark_color_rgba - light_color_rgba)
-    return cast(RGBAColor, tuple(final_color.tolist()))
+    return cast(RGBAColor, tuple(map(float, final_color)))
 
 
 def _get_saturated_highlight_color(color: RGBAColor) -> RGBAColor:
@@ -254,6 +264,9 @@ def _prepare_mol_data(
     mol: Union[Chem.Mol, Chem.RWMol],
     settings: DofDrawSettings,
     keep_key_atom_colors: bool = True,
+    *,
+    render_mode: Optional[RenderMode] = None,
+    depth_bonds: Optional[BondStyles] = None,
 ) -> Tuple[
     Chem.Mol,
     ColorMap,
@@ -271,53 +284,157 @@ def _prepare_mol_data(
     if mol_copy.GetNumConformers() == 0:
         Compute2DCoords(mol_copy)
 
-    conf = mol_copy.GetConformer()
-    pos = conf.GetPositions()
-    z_coords = pos[:, 2]
+    mode = settings.get_render_mode(render_mode)
+    min_alpha = settings.get_min_alpha(mode)
+    fog_strength = {"depth": 0.65, "classic": 0.8, "publication": 0.35, "flat": 0.0}[
+        mode
+    ]
+    z = mol_copy.GetConformer().GetPositions()[:, 2]
+    has_depth = mode != "flat" and z.size > 1 and z.max() != z.min()
+    depths = (z - z.min()) / (z.max() - z.min()) if has_depth else np.ones_like(z)
+    proximity = depths
+    if mode == "depth":
+        # Smoothstep affects shading only. Crossings use the actual depth.
+        proximity = depths * depths * (3.0 - 2.0 * depths)
 
-    if z_coords.size > 1 and z_coords.max() != z_coords.min():
-        norm_z = (z_coords - z_coords.min()) / (z_coords.max() - z_coords.min())
-        proximity = norm_z
-    else:
-        proximity = np.full(z_coords.shape, 1.0)
+    carbon = settings.get_atom_color(6)
+
+    def color_at(idx: int, base: RGBColor) -> RGBAColor:
+        return _get_atom_dof_color_cached(
+            base, float(proximity[idx]), min_alpha, settings.fog_color, fog_strength
+        )
 
     highlight_atom_colors: ColorMap = {}
-    carbon_base_color = settings.get_atom_color(6)
-
     for i in range(mol_copy.GetNumAtoms()):
-        atom = mol_copy.GetAtomWithIdx(i)
-        atomic_num = atom.GetAtomicNum()
-        base_color = settings.get_atom_color(atomic_num)
-        target_color = base_color if keep_key_atom_colors else carbon_base_color
-
-        highlight_atom_colors[i] = _get_atom_dof_color_cached(
-            base_color=target_color,
-            proximity=proximity[i],
-            min_alpha=settings.min_alpha,
-            fog_color=settings.fog_color,
-        )
+        number = mol_copy.GetAtomWithIdx(i).GetAtomicNum()
+        base = settings.get_atom_color(number) if keep_key_atom_colors else carbon
+        highlight_atom_colors[i] = color_at(i, base)
 
     highlight_bond_colors: ColorMap = {}
     for i in range(mol_copy.GetNumBonds()):
         bond = mol_copy.GetBondWithIdx(i)
-        atom1_idx = bond.GetBeginAtomIdx()
-        atom2_idx = bond.GetEndAtomIdx()
-        c1 = _get_atom_dof_color_cached(
-            carbon_base_color,
-            proximity[atom1_idx],
-            settings.min_alpha,
-            settings.fog_color,
+        start, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        c1, c2 = color_at(start, carbon), color_at(end, carbon)
+        # RDKit uses the mean for stereochemical and other special bonds.
+        highlight_bond_colors[i] = cast(
+            RGBAColor, tuple((a + b) / 2.0 for a, b in zip(c1, c2))
         )
-        c2 = _get_atom_dof_color_cached(
-            carbon_base_color,
-            proximity[atom2_idx],
-            settings.min_alpha,
-            settings.fog_color,
-        )
-        bond_color_arr = (np.array(c1) + np.array(c2)) / 2
-        highlight_bond_colors[i] = cast(RGBAColor, tuple(bond_color_arr.tolist()))
+        if has_depth and mode == "depth" and depth_bonds is not None:
+            midpoint = float(proximity[start] + proximity[end]) / 2
+            # Relative widths at the far, middle and near planes: 0.8, 1, 1.15.
+            scale = 0.8 + 0.45 * midpoint - 0.1 * midpoint**2
+            depth_bonds[f"bond-{i}"] = BondStyle(
+                scale,
+                c1,
+                c2,
+                bond.GetBondTypeAsDouble(),
+                (start, end),
+                (float(depths[start]), float(depths[end])),
+            )
 
     return mol_copy, highlight_atom_colors, highlight_bond_colors
+
+
+def _apply_highlights(
+    mol: Chem.Mol,
+    atom_colors: ColorMap,
+    bond_colors: ColorMap,
+    depth_bonds: BondStyles,
+    hydrogen_mode: HydrogenMode,
+    atoms: Optional[Sequence[int]],
+    bonds: Optional[Sequence[int]],
+    color: RGBAColor,
+) -> None:
+    # Keep every atom in RDKit's layout and metadata, including hidden hydrogens.
+    for atom_idx, bond_idx in hidden_hydrogens(
+        mol, hydrogen_mode, atoms, bonds
+    ).items():
+        atom_colors[atom_idx] = bond_colors[bond_idx] = (0.0, 0.0, 0.0, 0.0)
+        depth_bonds.pop(f"bond-{bond_idx}", None)
+    saturated = _get_saturated_highlight_color(color)
+    if atoms is not None:
+        for atom_idx in atoms:
+            atom_colors[atom_idx] = saturated
+    if bonds is not None:
+        for bond_idx in bonds:
+            bond_colors[bond_idx] = saturated
+            depth_bonds.pop(f"bond-{bond_idx}", None)
+
+
+def _draw_molecules(
+    mols: List[Chem.Mol],
+    legends: List[str],
+    atom_colors: List[ColorMap],
+    bond_colors: List[ColorMap],
+    size: Size,
+    panel: Optional[Size],
+    use_svg: bool,
+    hydrogen_scales: Tuple[float, float],
+    depth_bonds: List[BondStyles],
+    kwargs: Dict[str, Any],
+) -> MolDraw2D:
+    def draw(drawer: MolDraw2D) -> None:
+        if panel is None:
+            drawer.DrawMolecule(
+                mols[0],
+                legend=legends[0],
+                highlightAtoms=list(atom_colors[0]),
+                highlightAtomColors=atom_colors[0],
+                highlightBonds=list(bond_colors[0]),
+                highlightBondColors=bond_colors[0],
+            )
+        else:
+            drawer.DrawMolecules(
+                mols,
+                legends=legends,
+                highlightAtoms=[list(colors) for colors in atom_colors],
+                highlightAtomColors=atom_colors,
+                highlightBonds=[list(colors) for colors in bond_colors],
+                highlightBondColors=bond_colors,
+            )
+
+    width, height = size
+    panel_width, panel_height = panel or (-1, -1)
+    targets = [
+        hydrogen_targets(mol, colors, hydrogen_scales)
+        for mol, colors in zip(mols, atom_colors)
+    ]
+    layout = (
+        StyledSVG(size, panel or size, targets, hydrogen_scales, depth_bonds)
+        if any(targets) or any(depth_bonds)
+        else None
+    )
+    if use_svg:
+        drawer = layout or rdMolDraw2D.MolDraw2DSVG(
+            width, height, panel_width, panel_height
+        )
+    elif any(depth_bonds):
+        drawer = DepthCairo(width, height, panel_width, panel_height)
+    else:
+        drawer = rdMolDraw2D.MolDraw2DCairo(width, height, panel_width, panel_height)
+
+    dopts = drawer.drawOptions()
+    _apply_rdkit_global_options(dopts)
+    dopts.continuousHighlight = False
+    dopts.circleAtoms = False
+    for k, v in kwargs.items():
+        if hasattr(dopts, k):
+            setattr(dopts, k, v)
+
+    if not use_svg and layout is not None:
+        layout.SetDrawOptions(dopts)
+        draw(layout)
+        layout.FinishDrawing()
+        shapes, gradients = layout.cairo_shapes(atom_colors, bond_colors)
+        if isinstance(drawer, DepthCairo):
+            drawer.prepare_gradients(gradients)
+        draw(drawer)
+        draw_cairo_shapes(drawer, shapes)
+        if isinstance(drawer, DepthCairo):
+            drawer.restore_background()
+    else:
+        draw(drawer)
+    return drawer
 
 
 # =============================================================================
@@ -335,6 +452,8 @@ def MolToDofImage(
     return_image: Literal[True] = True,
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtoms: Optional[Sequence[int]] = None,  # noqa: N803
     highlightBonds: Optional[Sequence[int]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -350,6 +469,8 @@ def MolToDofImage(
     return_image: Literal[True] = True,
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtoms: Optional[Sequence[int]] = None,  # noqa: N803
     highlightBonds: Optional[Sequence[int]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -365,6 +486,8 @@ def MolToDofImage(
     return_image: Literal[False],
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtoms: Optional[Sequence[int]] = None,  # noqa: N803
     highlightBonds: Optional[Sequence[int]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -380,6 +503,8 @@ def MolToDofImage(
     return_image: Literal[False],
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtoms: Optional[Sequence[int]] = None,  # noqa: N803
     highlightBonds: Optional[Sequence[int]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -395,6 +520,8 @@ def MolToDofImage(
     return_image: bool = True,
     return_drawer: Literal[True],
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtoms: Optional[Sequence[int]] = None,  # noqa: N803
     highlightBonds: Optional[Sequence[int]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -409,6 +536,8 @@ def MolToDofImage(  # noqa: N802
     return_drawer: bool = False,
     *,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtoms: Optional[Sequence[int]] = None,  # noqa: N803
     highlightBonds: Optional[Sequence[int]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -420,38 +549,39 @@ def MolToDofImage(  # noqa: N802
 
     if settings is None:
         settings = dofconfig
+    mode = settings.get_render_mode(render_mode)
+    hydrogen_mode = settings.get_hydrogen_mode(hydrogen_mode)
+    hydrogen_scales = settings.get_hydrogen_scales(hydrogen_mode)
     if warn_on_unicode_legend and legend:
         _warn_if_unicode_legend([legend])
 
     draw_size = size if size else settings.default_size
 
-    ready_mol, atom_colors, bond_colors = _prepare_mol_data(mol, settings)
-    saturated_highlight_color = _get_saturated_highlight_color(highlightColor)
-    if highlightAtoms:
-        for atom_idx in highlightAtoms:
-            atom_colors[atom_idx] = saturated_highlight_color
-    if highlightBonds:
-        for bond_idx in highlightBonds:
-            bond_colors[bond_idx] = saturated_highlight_color
-    if use_svg:
-        drawer = rdMolDraw2D.MolDraw2DSVG(draw_size[0], draw_size[1])
-    else:
-        drawer = rdMolDraw2D.MolDraw2DCairo(draw_size[0], draw_size[1])
-
-    dopts = drawer.drawOptions()
-    _apply_rdkit_global_options(dopts)
-    dopts.continuousHighlight = False
-    dopts.circleAtoms = False
-    for k, v in kwargs.items():
-        if hasattr(dopts, k):
-            setattr(dopts, k, v)
-    drawer.DrawMolecule(
+    depth_bonds: BondStyles = {}
+    ready_mol, atom_colors, bond_colors = _prepare_mol_data(
+        mol, settings, render_mode=mode, depth_bonds=depth_bonds
+    )
+    _apply_highlights(
         ready_mol,
-        legend=legend,
-        highlightAtoms=list(atom_colors.keys()),
-        highlightAtomColors=atom_colors,
-        highlightBonds=list(bond_colors.keys()),
-        highlightBondColors=bond_colors,
+        atom_colors,
+        bond_colors,
+        depth_bonds,
+        hydrogen_mode,
+        highlightAtoms,
+        highlightBonds,
+        highlightColor,
+    )
+    drawer = _draw_molecules(
+        [ready_mol],
+        [legend],
+        [atom_colors],
+        [bond_colors],
+        draw_size,
+        None,
+        use_svg,
+        hydrogen_scales,
+        [depth_bonds],
+        kwargs,
     )
     if return_drawer:
         return drawer
@@ -490,6 +620,8 @@ def MolsToDofGif(
     *,
     return_image: Literal[True] = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -505,6 +637,8 @@ def MolsToDofGif(
     *,
     return_image: Literal[False],
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -519,6 +653,8 @@ def MolsToDofGif(  # noqa: N802
     *,
     return_image: bool = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -565,6 +701,8 @@ def MolsToDofGif(  # noqa: N802
                 use_svg=False,
                 return_image=True,
                 settings=settings,
+                render_mode=render_mode,
+                hydrogen_mode=hydrogen_mode,
                 highlightAtoms=highlight_atoms,
                 highlightBonds=highlight_bonds,
                 highlightColor=highlightColor,
@@ -604,6 +742,8 @@ def MolsToDofSvgAnimation(
     *,
     return_image: Literal[True] = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -619,6 +759,8 @@ def MolsToDofSvgAnimation(
     *,
     return_image: Literal[False],
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -633,6 +775,8 @@ def MolsToDofSvgAnimation(  # noqa: N802
     *,
     return_image: bool = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -679,6 +823,8 @@ def MolsToDofSvgAnimation(  # noqa: N802
                     use_svg=True,
                     return_image=False,
                     settings=settings,
+                    render_mode=render_mode,
+                    hydrogen_mode=hydrogen_mode,
                     highlightAtoms=highlight_atoms,
                     highlightBonds=highlight_bonds,
                     highlightColor=highlightColor,
@@ -713,6 +859,8 @@ def MolsToGridDofImage(
     return_image: Literal[True] = True,
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -729,6 +877,8 @@ def MolsToGridDofImage(
     return_image: Literal[True] = True,
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -745,6 +895,8 @@ def MolsToGridDofImage(
     return_image: Literal[False],
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -761,6 +913,8 @@ def MolsToGridDofImage(
     return_image: Literal[False],
     return_drawer: Literal[False] = False,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -777,6 +931,8 @@ def MolsToGridDofImage(
     return_image: bool = True,
     return_drawer: Literal[True],
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -792,6 +948,8 @@ def MolsToGridDofImage(  # noqa: N802
     return_drawer: bool = False,
     *,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[RenderMode] = None,
+    hydrogen_mode: Optional[HydrogenMode] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,  # noqa: N803
     highlightColor: RGBAColor = (1.0, 0.0, 0.0, 1.0),  # noqa: N803
@@ -804,6 +962,9 @@ def MolsToGridDofImage(  # noqa: N802
     """
     if settings is None:
         settings = dofconfig
+    mode = settings.get_render_mode(render_mode)
+    hydrogen_mode = settings.get_hydrogen_mode(hydrogen_mode)
+    hydrogen_scales = settings.get_hydrogen_scales(hydrogen_mode)
     if legends is not None:
         _warn_if_unicode_legend([str(legend) for legend in legends if legend])
 
@@ -847,28 +1008,36 @@ def MolsToGridDofImage(  # noqa: N802
 
     all_atom_colors: List[ColorMap] = []
     all_bond_colors: List[ColorMap] = []
-    all_highlight_atoms: List[List[int]] = []
-    all_highlight_bonds: List[List[int]] = []
+    all_depth_bonds: List[BondStyles] = []
     if highlightAtomLists is None:
         highlightAtomLists = [[] for _ in mols]  # noqa: N806
     if highlightBondLists is None:
         highlightBondLists = [[] for _ in mols]  # noqa: N806
-    saturated_highlight_color = _get_saturated_highlight_color(highlightColor)
     for i, (m, atom_list, bond_list) in enumerate(
         zip(mols, highlightAtomLists, highlightBondLists)
     ):
         if m is None:
             m = Chem.Mol()
 
+        depth_bonds: BondStyles = {}
         try:
-            ready_mol, atom_colors, bond_colors = _prepare_mol_data(m, settings)
+            ready_mol, atom_colors, bond_colors = _prepare_mol_data(
+                m, settings, render_mode=mode, depth_bonds=depth_bonds
+            )
         except Exception:
+            depth_bonds.clear()
             ready_mol = m
             atom_colors, bond_colors = {}, {}
-        for atom_idx in atom_list:
-            atom_colors[atom_idx] = saturated_highlight_color
-        for bond_idx in bond_list:
-            bond_colors[bond_idx] = saturated_highlight_color
+        _apply_highlights(
+            ready_mol,
+            atom_colors,
+            bond_colors,
+            depth_bonds,
+            hydrogen_mode,
+            atom_list,
+            bond_list,
+            highlightColor,
+        )
         valid_mols.append(ready_mol)
 
         if legends and i < len(legends) and legends[i]:
@@ -879,39 +1048,24 @@ def MolsToGridDofImage(  # noqa: N802
 
         all_atom_colors.append(atom_colors)
         all_bond_colors.append(bond_colors)
-        all_highlight_atoms.append(list(atom_colors.keys()))
-        all_highlight_bonds.append(list(bond_colors.keys()))
+        all_depth_bonds.append(depth_bonds)
 
     n_mols = len(valid_mols)
     n_rows = math.ceil(n_mols / molsPerRow)
     full_width = subImgSize[0] * molsPerRow
     full_height = subImgSize[1] * n_rows
 
-    if use_svg:
-        drawer = rdMolDraw2D.MolDraw2DSVG(
-            full_width, full_height, subImgSize[0], subImgSize[1]
-        )
-    else:
-        drawer = rdMolDraw2D.MolDraw2DCairo(
-            full_width, full_height, subImgSize[0], subImgSize[1]
-        )
-
-    dopts = drawer.drawOptions()
-    _apply_rdkit_global_options(dopts)
-    dopts.continuousHighlight = False
-    dopts.circleAtoms = False
-
-    for k, v in kwargs.items():
-        if hasattr(dopts, k):
-            setattr(dopts, k, v)
-
-    drawer.DrawMolecules(
+    drawer = _draw_molecules(
         valid_mols,
-        legends=valid_legends,
-        highlightAtoms=all_highlight_atoms,
-        highlightAtomColors=all_atom_colors,
-        highlightBonds=all_highlight_bonds,
-        highlightBondColors=all_bond_colors,
+        valid_legends,
+        all_atom_colors,
+        all_bond_colors,
+        (full_width, full_height),
+        subImgSize,
+        use_svg,
+        hydrogen_scales,
+        all_depth_bonds,
+        kwargs,
     )
     if return_drawer:
         return drawer

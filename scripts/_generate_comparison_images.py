@@ -29,6 +29,23 @@ def _as_svg_text(svg: Any) -> str:
     return data if isinstance(data, str) else str(data)
 
 
+def generate_render_modes() -> None:
+    """Keep the cage projection fixed to show how the four modes handle crossings."""
+    mol = Chem.AddHs(Chem.MolFromSmiles("O=C1C2CC3CC1CC(C2)C3"))
+    EmbedMolecule(mol, randomSeed=42)
+    MMFFOptimizeMolecule(mol)
+    for mode in ("depth", "classic", "publication", "flat"):
+        MolToDofImage(
+            mol,
+            size=(350, 260),
+            render_mode=mode,
+            hydrogen_mode="compact",
+            use_svg=False,
+            return_image=False,
+            filename=f"assets/render_{mode}.png",
+        )
+
+
 def generate_single_mol_comparison():
     """Generates comparison for a single complex molecule."""
     print("Generating single molecule comparison...")
@@ -189,18 +206,26 @@ def generate_highlighting_showcase():
         if b.GetBeginAtomIdx() in match and b.GetEndAtomIdx() in match:
             highlight_bonds.append(b.GetIdx())
 
-    MolToDofImage(
-        mol,
-        size=img_size,
-        legend=legend,
-        highlightAtoms=match,
-        highlightBonds=highlight_bonds,
-        highlightColor=(0.0, 1.0, 0.0, 1.0),  # Saturated green highlight
-        use_svg=False,
-        return_image=False,
-        filename="assets/showcase_highlight_single.png",
-    )
-    print("  - Saved assets/showcase_highlight_single.png")
+    # Compare hydrogen modes with the same conformer and highlights.
+    for mode, filename in (
+        ("compact", "assets/showcase_highlight_single.png"),
+        ("standard", "assets/showcase_hydrogen_standard.png"),
+        ("polar", "assets/showcase_hydrogen_polar.png"),
+        ("hidden", "assets/showcase_hydrogen_hidden.png"),
+    ):
+        MolToDofImage(
+            mol,
+            size=img_size,
+            legend=legend,
+            hydrogen_mode=mode,
+            highlightAtoms=match,
+            highlightBonds=highlight_bonds,
+            highlightColor=(0.0, 1.0, 0.0, 1.0),
+            use_svg=False,
+            return_image=False,
+            filename=filename,
+        )
+        print(f"  - Saved {filename}")
 
     # 1. Single molecule highlighting (SVG)
     MolToDofImage(
@@ -324,6 +349,7 @@ def generate_animation_showcase():
 
 if __name__ == "__main__":
     generate_single_mol_comparison()
+    generate_render_modes()
     print("-" * 20)
     generate_grid_comparison()
     print("-" * 20)

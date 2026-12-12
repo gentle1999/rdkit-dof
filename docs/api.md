@@ -14,6 +14,8 @@ MolToDofImage(
     return_drawer: bool = False,
     *,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtoms: Optional[Sequence[int]] = None,
     highlightBonds: Optional[Sequence[int]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -33,6 +35,8 @@ Draws one molecule with the DOF effect.
 | `return_image` | `True` returns an IPython SVG or Pillow image. `False` returns raw SVG text or PNG bytes. |
 | `return_drawer` | Returns the RDKit `MolDraw2D` drawer before `FinishDrawing()`. |
 | `settings` | Optional local `DofDrawSettings`. Defaults to global `dofconfig`. |
+| `render_mode` | Choose a [rendering mode](configuration.md#rendering-modes) for this call only. The default `None` uses the mode from `settings`, or from `dofconfig` if no settings were supplied. |
+| `hydrogen_mode` | Choose an [explicit hydrogen mode](configuration.md#explicit-hydrogens) for this call only. The default `None` uses the mode from `settings`, or from `dofconfig` if no settings were supplied. |
 | `highlightAtoms` | Atom indices to highlight. |
 | `highlightBonds` | Bond indices to highlight. |
 | `highlightColor` | RGBA highlight color, with channels in the `0.0` to `1.0` range. The RGB channels are rendered at full opacity and are not depth-faded. |
@@ -56,6 +60,8 @@ MolsToGridDofImage(
     return_drawer: bool = False,
     *,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -88,6 +94,8 @@ MolsToDofGif(
     *,
     return_image: bool = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -123,6 +131,8 @@ MolsToDofSvgAnimation(
     *,
     return_image: bool = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -152,16 +162,24 @@ animation. Each molecule becomes one frame rendered at the same size.
 DofDrawSettings(
     preset_style="default",
     fog_color=(0.95, 0.95, 0.95),
-    min_alpha=0.4,
+    # min_alpha=0.55,
     default_size=(800, 800),
     enable_ipython=True,
     atom_colors={},
-    *,
+    # Keyword-only options
+    render_mode="depth",
+    hydrogen_mode="compact",
+    hydrogen_font_scale=0.65,
+    hydrogen_bond_scale=0.5,
     env_file=".env",
 )
 ```
 
 `DofDrawSettings` can be used directly for local configuration or through the global `dofconfig` object.
+
+Omit `min_alpha` to use the defaults of `0.55` for `depth`, `0.4` for `classic`, and `0.8` for `publication`. `flat` always uses full opacity and preserves any override for the other modes.
+
+The default `"compact"` mode scales standalone H labels by `hydrogen_font_scale` and R–H bond widths by `hydrogen_bond_scale`. `"standard"` restores the original sizes. `"polar"` hides ordinary carbon-bound hydrogens and `"hidden"` hides ordinary terminal hydrogens. Retained hydrogens use the `"compact"` scales. See [Explicit Hydrogens](configuration.md#explicit-hydrogens).
 
 Extra keyword arguments are ignored for compatibility with the previous settings implementation.
 

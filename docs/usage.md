@@ -21,6 +21,19 @@ MMFFOptimizeMolecule(mol)
 MolToDofImage(mol, legend="Ethanol", filename="ethanol.svg")
 ```
 
+## Choosing a Rendering Mode
+
+Use `depth` (default) for shaded bonds, `publication` for subtle fading, `classic` for the original linear fading, or `flat` to see the same projection without depth effects. [Compare the four modes](configuration.md#rendering-modes).
+
+```python
+for mode in ("depth", "publication", "classic", "flat"):
+    MolToDofImage(mol, render_mode=mode, return_image=False, filename=f"{mode}.svg")
+```
+
+The keyword-only `render_mode` applies to one drawing call, including all cells in a grid or all frames in a GIF or SVG animation. Omitting it or passing `None` uses the local settings, falling back to `dofconfig` when no settings were supplied.
+
+Choose an [explicit hydrogen mode](configuration.md#explicit-hydrogens) separately. To show the O–H bond in ethanol while hiding ordinary C–H bonds, use `MolToDofImage(mol, hydrogen_mode="polar")`. Use `"hidden"` to hide ordinary terminal hydrogens, including the one on oxygen. You can still highlight hydrogens or bonds by their original indices.
+
 ## Legend Text
 
 Unicode/non-ASCII legend text is not supported. `rdkit-dof` emits a warning and
@@ -125,7 +138,7 @@ Use a local `DofDrawSettings` object when one drawing call should use a differen
 ```python
 from rdkit_dof import DofDrawSettings, MolToDofImage
 
-settings = DofDrawSettings(preset_style="dark", min_alpha=0.25)
+settings = DofDrawSettings(preset_style="dark", render_mode="publication")
 MolToDofImage(mol, settings=settings)
 ```
 

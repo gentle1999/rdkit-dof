@@ -14,6 +14,8 @@ MolToDofImage(
     return_drawer: bool = False,
     *,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtoms: Optional[Sequence[int]] = None,
     highlightBonds: Optional[Sequence[int]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -33,6 +35,8 @@ MolToDofImage(
 | `return_image` | `True` 返回 IPython SVG 或 Pillow 图像；`False` 返回 SVG 文本或 PNG bytes。 |
 | `return_drawer` | 在 `FinishDrawing()` 前返回 RDKit `MolDraw2D` drawer。 |
 | `settings` | 可选局部 `DofDrawSettings`。默认使用全局 `dofconfig`。 |
+| `render_mode` | 仅为本次绘图选择[渲染模式](configuration.md#渲染模式)。默认值 `None` 使用局部 `settings` 中的模式，未传 `settings` 时使用全局 `dofconfig`。 |
+| `hydrogen_mode` | 仅为本次绘图选择[显式氢模式](configuration.md#显式氢)。默认值 `None` 使用局部 `settings` 中的模式，未传 `settings` 时使用全局 `dofconfig`。 |
 | `highlightAtoms` | 需要高亮的原子索引。 |
 | `highlightBonds` | 需要高亮的键索引。 |
 | `highlightColor` | RGBA 高亮颜色，通道范围为 `0.0` 到 `1.0`。RGB 通道会以完全不透明方式渲染，不参与景深淡化。 |
@@ -55,6 +59,8 @@ MolsToGridDofImage(
     return_drawer: bool = False,
     *,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -87,6 +93,8 @@ MolsToDofGif(
     *,
     return_image: bool = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -121,6 +129,8 @@ MolsToDofSvgAnimation(
     *,
     return_image: bool = True,
     settings: Optional[DofDrawSettings] = None,
+    render_mode: Optional[Literal["depth", "classic", "flat", "publication"]] = None,
+    hydrogen_mode: Optional[Literal["compact", "standard", "polar", "hidden"]] = None,
     highlightAtomLists: Optional[Sequence[Sequence[int]]] = None,
     highlightBondLists: Optional[Sequence[Sequence[int]]] = None,
     highlightColor: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 1.0),
@@ -149,16 +159,24 @@ MolsToDofSvgAnimation(
 DofDrawSettings(
     preset_style="default",
     fog_color=(0.95, 0.95, 0.95),
-    min_alpha=0.4,
+    # min_alpha=0.55,
     default_size=(800, 800),
     enable_ipython=True,
     atom_colors={},
-    *,
+    # 以下参数只能按关键字传入
+    render_mode="depth",
+    hydrogen_mode="compact",
+    hydrogen_font_scale=0.65,
+    hydrogen_bond_scale=0.5,
     env_file=".env",
 )
 ```
 
 `DofDrawSettings` 可用于局部配置，也可通过全局 `dofconfig` 使用。
+
+省略 `min_alpha` 时，`depth`、`classic`、`publication` 的默认值分别为 `0.55`、`0.4`、`0.8`。`flat` 始终完全不透明，并保留为其他模式指定的值。
+
+默认的 `"compact"` 模式按 `hydrogen_font_scale` 缩放单独显示的 H，按 `hydrogen_bond_scale` 缩放 R–H 键宽。`"standard"` 恢复原始尺寸。`"polar"` 隐藏与碳相连的普通氢，`"hidden"` 隐藏普通末端氢。保留的氢沿用 `"compact"` 的缩放比例。详见[显式氢配置](configuration.md#显式氢)。
 
 额外关键字参数会被忽略，以保持与旧版 settings 实现的兼容性。
 

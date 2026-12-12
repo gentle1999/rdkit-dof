@@ -17,11 +17,22 @@
 - 支持单分子、分子网格、GIF 动图和 SVG 动画绘制，API 风格接近 RDKit。
 - 支持 SVG、PNG、GIF 和 SVG 动画输出，也可直接保存到文件。
 - 高亮原子和键使用饱和色，其余部分保留景深淡化效果。
+- [显式氢渲染](docs/zh/configuration.md#显式氢)可独立选择 `compact`、`standard`、`polar` 或 `hidden`。
 - 内置 `default`、`nature`、`jacs`、`dark` 四种样式。
 - 使用标准库 dataclass 配置，支持全局配置和局部配置。
 - 可选 Jupyter/IPython 集成，让 RDKit `Mol` 自动以 DOF 风格显示。
 
 ## 效果对比
+
+### 渲染模式
+
+下图使用同一构象和视角。默认的 `depth` 模式沿键长渐变颜色和不透明度，近处的键更粗。两条普通键交叉且深度差明显时，后方的键会留出小段空隙。
+
+| `depth`（默认） | `classic`（原始景深） | `publication`（弱雾化） | `flat`（无雾化） |
+| :---: | :---: | :---: | :---: |
+| ![渐变键与交叉遮挡](assets/render_depth.png) | ![线性淡化](assets/render_classic.png) | ![弱雾化](assets/render_publication.png) | ![无雾化](assets/render_flat.png) |
+
+可通过 `MolToDofImage(mol, render_mode="classic")` 单独切换一张图，或通过 `dofconfig.render_mode = "classic"` 更改全局设置。详见[渲染模式配置](docs/zh/configuration.md#渲染模式)。
 
 ### 单分子
 

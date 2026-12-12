@@ -21,6 +21,19 @@ MMFFOptimizeMolecule(mol)
 MolToDofImage(mol, legend="Ethanol", filename="ethanol.svg")
 ```
 
+## 选择渲染模式
+
+默认的 `depth` 模式让键的颜色沿深度渐变。需要轻度淡化时可用 `publication`，原有的线性淡化可用 `classic`。用 `flat` 可以查看相同投影下没有景深效果的图像。详见[四种模式对比](configuration.md#渲染模式)。
+
+```python
+for mode in ("depth", "publication", "classic", "flat"):
+    MolToDofImage(mol, render_mode=mode, return_image=False, filename=f"{mode}.svg")
+```
+
+`render_mode` 只能按关键字传入，作用于本次绘图的所有网格单元或动画帧。省略或传入 `None` 时，优先使用局部配置，未传 `settings` 时使用全局 `dofconfig`。
+
+可以单独选择[显式氢模式](configuration.md#显式氢)。用 `MolToDofImage(mol, hydrogen_mode="polar")` 可保留乙醇的 O–H 键，隐藏普通 C–H 键。改用 `"hidden"` 则隐藏普通末端氢，包括与氧相连的氢。仍可按原索引高亮氢或相连的键。
+
 ## Legend 文本
 
 不支持 Unicode/非 ASCII legend；`rdkit-dof` 会发出 warning 并原样交给
@@ -123,7 +136,7 @@ svg_text = MolsToDofSvgAnimation(
 ```python
 from rdkit_dof import DofDrawSettings, MolToDofImage
 
-settings = DofDrawSettings(preset_style="dark", min_alpha=0.25)
+settings = DofDrawSettings(preset_style="dark", render_mode="publication")
 MolToDofImage(mol, settings=settings)
 ```
 

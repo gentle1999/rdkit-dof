@@ -17,11 +17,22 @@
 - Single-molecule, grid, GIF, and animated SVG rendering with RDKit-compatible APIs.
 - SVG, PNG, GIF, and animated SVG output, including direct file saving.
 - Atom and bond highlighting with saturated colors while the rest keeps DOF fading.
+- Independently choose how to display [explicit hydrogens](docs/configuration.md#explicit-hydrogens) with `compact`, `standard`, `polar`, or `hidden`.
 - Preset styles: `default`, `nature`, `jacs`, and `dark`.
 - Local or global configuration through standard-library dataclasses.
 - Optional Jupyter/IPython integration for RDKit `Mol` display.
 
 ## Comparison
+
+### Rendering Modes
+
+All four images use the same conformer and view. The default `depth` mode varies color and opacity along each bond and draws nearer bonds thicker. Where ordinary bonds cross at distinct depths, a small gap marks the rear bond.
+
+| `depth` (default) | `classic` (original) | `publication` (light fog) | `flat` (no fog) |
+| :---: | :---: | :---: | :---: |
+| ![Gradient bonds and crossings](assets/render_depth.png) | ![Linear fading](assets/render_classic.png) | ![Light fog](assets/render_publication.png) | ![No fog](assets/render_flat.png) |
+
+Use `MolToDofImage(mol, render_mode="classic")` for one drawing or `dofconfig.render_mode = "classic"` for all drawings. See [rendering mode settings](docs/configuration.md#rendering-modes).
 
 ### Single Molecule
 

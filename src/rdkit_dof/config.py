@@ -9,6 +9,7 @@ Description: 请填写简介
 import ast
 import html
 import json
+import math
 import os
 from collections.abc import Mapping as MappingABC
 from collections.abc import Sequence as SequenceABC
@@ -28,12 +29,20 @@ from .palettes import (
 )
 
 StyleName = Literal["default", "nature", "jacs", "dark"]
+RenderMode = Literal["depth", "classic", "flat", "publication"]
+HydrogenMode = Literal["compact", "standard", "polar", "hidden"]
 RGBColor = Tuple[float, float, float]
 Size = Tuple[int, int]
 EnvFile = Optional[Union[str, Path]]
 
 _ENV_PREFIX = "RDKIT_DOF_"
 _DEFAULT_FOG_COLOR: RGBColor = (0.95, 0.95, 0.95)
+_DEFAULT_MIN_ALPHA: Dict[RenderMode, float] = {
+    "depth": 0.55,
+    "classic": 0.4,
+    "flat": 1.0,
+    "publication": 0.8,
+}
 _UNSET = object()
 _STYLE_MAP: Dict[StyleName, AtomColorMap] = {
     "default": DEFAULT_STYLE,
@@ -118,6 +127,20 @@ def _coerce_style(value: object) -> StyleName:
     )
 
 
+def _coerce_render_mode(value: object) -> RenderMode:
+    if isinstance(value, str) and value in _DEFAULT_MIN_ALPHA:
+        return cast(RenderMode, value)
+    raise ValueError("render_mode must be 'depth', 'classic', 'flat', or 'publication'")
+
+
+def _coerce_hydrogen_mode(value: object) -> HydrogenMode:
+    if value in ("compact", "standard", "polar", "hidden"):
+        return cast(HydrogenMode, value)
+    raise ValueError(
+        "hydrogen_mode must be 'compact', 'standard', 'polar', or 'hidden'"
+    )
+
+
 def _coerce_rgb(value: object, field_name: str) -> RGBColor:
     if not isinstance(value, SequenceABC) or isinstance(value, (str, bytes)):
         raise ValueError(f"{field_name} must be a sequence of three numbers")
@@ -152,6 +175,13 @@ def _coerce_float(value: object, field_name: str) -> float:
     raise ValueError(f"{field_name} must be a number")
 
 
+def _coerce_scale(value: object, field_name: str) -> float:
+    scale = _coerce_float(value, field_name)
+    if isinstance(value, bool) or not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"{field_name} must be a positive finite number")
+    return scale
+
+
 def _coerce_atom_colors(value: object) -> AtomColorMap:
     if value is None:
         return {}
@@ -177,10 +207,14 @@ class DofDrawSettings:
 
     preset_style: StyleName
     fog_color: RGBColor
-    min_alpha: float
+    _min_alpha: Optional[float] = field(init=False, repr=False)
     default_size: Size
     enable_ipython: bool
     atom_colors: AtomColorMap
+    render_mode: RenderMode
+    hydrogen_mode: HydrogenMode
+    hydrogen_font_scale: float
+    hydrogen_bond_scale: float
     _ipython_formatter_backups: Dict[Tuple[int, Any], object] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -194,6 +228,10 @@ class DofDrawSettings:
         enable_ipython: object = _UNSET,
         atom_colors: object = _UNSET,
         *,
+        render_mode: object = _UNSET,
+        hydrogen_mode: object = _UNSET,
+        hydrogen_font_scale: object = _UNSET,
+        hydrogen_bond_scale: object = _UNSET,
         env_file: EnvFile = ".env",
         **_: object,
     ) -> None:
@@ -206,10 +244,11 @@ class DofDrawSettings:
             _select_value("fog_color", fog_color, env_values, _DEFAULT_FOG_COLOR),
             "fog_color",
         )
-        self.min_alpha = _coerce_float(
-            _select_value("min_alpha", min_alpha, env_values, 0.4),
-            "min_alpha",
+        self.render_mode = _coerce_render_mode(
+            _select_value("render_mode", render_mode, env_values, "depth")
         )
+        alpha = _select_value("min_alpha", min_alpha, env_values, _UNSET)
+        self._min_alpha = None if alpha is _UNSET else _coerce_float(alpha, "min_alpha")
         self.default_size = _coerce_size(
             _select_value("default_size", default_size, env_values, (800, 800))
         )
@@ -218,6 +257,17 @@ class DofDrawSettings:
         )
         self.atom_colors = _coerce_atom_colors(
             _select_value("atom_colors", atom_colors, env_values, {})
+        )
+        self.hydrogen_mode = _coerce_hydrogen_mode(
+            _select_value("hydrogen_mode", hydrogen_mode, env_values, "compact")
+        )
+        self.hydrogen_font_scale = _coerce_scale(
+            _select_value("hydrogen_font_scale", hydrogen_font_scale, env_values, 0.65),
+            "hydrogen_font_scale",
+        )
+        self.hydrogen_bond_scale = _coerce_scale(
+            _select_value("hydrogen_bond_scale", hydrogen_bond_scale, env_values, 0.5),
+            "hydrogen_bond_scale",
         )
         self._ipython_formatter_backups = {}
         self._apply_style_logic(self.preset_style)
@@ -237,6 +287,37 @@ class DofDrawSettings:
         return self.atom_colors.get(
             atomic_num, self.atom_colors.get(6, (0.2, 0.2, 0.2))
         )
+
+    def get_render_mode(self, mode: Optional[RenderMode] = None) -> RenderMode:
+        """Resolve a per-drawing mode without changing the configured mode."""
+        return _coerce_render_mode(self.render_mode if mode is None else mode)
+
+    def get_min_alpha(self, mode: RenderMode) -> float:
+        """Flat drawings stay opaque while preserving any explicit alpha override."""
+        mode = self.get_render_mode(mode)
+        if mode == "flat" or self._min_alpha is None:
+            return _DEFAULT_MIN_ALPHA[mode]
+        return self._min_alpha
+
+    @property
+    def min_alpha(self) -> float:
+        return self.get_min_alpha(self.render_mode)
+
+    @min_alpha.setter
+    def min_alpha(self, value: float) -> None:
+        self._min_alpha = _coerce_float(value, "min_alpha")
+
+    def get_hydrogen_mode(self, mode: Optional[HydrogenMode] = None) -> HydrogenMode:
+        """Resolve a per-drawing hydrogen mode without changing the settings."""
+        return _coerce_hydrogen_mode(self.hydrogen_mode if mode is None else mode)
+
+    def get_hydrogen_scales(
+        self, mode: Optional[HydrogenMode] = None
+    ) -> Tuple[float, float]:
+        """Return effective font and bond scales without changing the saved ratios."""
+        if self.get_hydrogen_mode(mode) == "standard":
+            return 1.0, 1.0
+        return self.hydrogen_font_scale, self.hydrogen_bond_scale
 
     def use_style(self, style: StyleName) -> None:
         """
